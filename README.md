@@ -6,22 +6,23 @@
 
 Сервис координирует гидов. Заявка из amoCRM превращается в группы, гиды получают предложения в Telegram-боте, система напоминает им о группах, накануне готовит администратору отписку для клиента и зовёт дежурного, когда что-то пошло не так.
 
-**Статус:** итерации 1–3 из 4 — исследование, требования, системный дизайн, независимое ревью и MVP первого релиза с приёмочными тестами. Следующий шаг — пилот на пяти гидах, перед ним — вопросы Q-06 и Q-07. [CHANGELOG](CHANGELOG.md).
+**Статус:** итерации 1–3 из 4 — исследование, требования, системный дизайн, независимое ревью и MVP первого релиза с приёмочными тестами. Сервис готов к пилоту на пяти гидах: развёртывание, runbook, ручной режим и отчёт по метрикам видения — [план пилота](docs/pilot/README.md). Перед запуском нужны провайдер телефонии (Q-06), вход в панель по [ADR-004](docs/decisions/adr/ADR-004-panel-login.md) и неделя самозаписи администраторов. [CHANGELOG](CHANGELOG.md).
 
 ## Автор и роль
 
 Кирилл Фадеев, системный аналитик. Я сам работаю гидом, поэтому доменные правила взяты из практики, а боли проверены на интервью с коллегами: 3 администратора и 12 гидов.
 
-Что делал я: исследование, интервью и опрос гидов, решения D-01–D-18, ревью черновиков, приёмку. Решения по MVP подтвердил владелец службы — [протокол встречи](docs/research/meetings/2026-10-28-owner.md). Черновики артефактов и независимое ревью делают ИИ-агенты, роли и границы — в [устройстве работы](docs/00-process.md).
+Что делал я: исследование, интервью и опрос гидов, решения D-01–D-19, ревью черновиков, приёмку. Решения по MVP подтвердил владелец службы — [протокол встречи](docs/research/meetings/2026-10-28-owner.md). Черновики артефактов и независимое ревью делают ИИ-агенты, роли и границы — в [устройстве работы](docs/00-process.md).
 
 ## Если у вас 5 минут
 
 1. **Как исследование изменило решение.** Правило «кто первым откликнулся» 10 из 12 гидов назвали нечестным: Telegram у всех работает через VPN с разной задержкой. Его заменило окно откликов, а как выбирать гида внутри окна, решили сами гиды в опросе: жребий среди откликнувшихся — [D-11 и D-17](docs/decisions/decision-log.md), [ADR-002](docs/decisions/adr/ADR-002-response-window.md).
 2. **Независимое ревью и что с ним сделано.** 42 замечания, 12 критических, у каждого — где исправлено и что ещё ждёт заказчика — [реестр](docs/reviews/2026-10-27-iteration-2/README.md).
-3. **Правила, которые проверяет база.** 32 исполняемые проверки: у гида нет пересекающихся групп, повтор нажатия не создаёт второй отклик, замена гида не наследует подтверждение — [модель данных](docs/design/data-model.md).
+3. **Правила, которые проверяет база.** 34 исполняемые проверки: у гида нет пересекающихся групп, повтор нажатия не создаёт второй отклик, замена гида не наследует подтверждение — [модель данных](docs/design/data-model.md).
 4. **Процессы под Camunda 8.8** — [BPMN](docs/bpmn), проходят линтер Camunda без замечаний.
 5. **Контракт API** с каталогом ошибок и реакцией панели на каждую — [документация в браузере](https://kortezz12.github.io/excursion-dispatch/api/).
 6. **MVP релиза 1 и что он нашёл в спецификации.** Сервис на этой модели данных и контрактах, 40 из 40 сценариев релиза 1 — приёмочные тесты, каждый ответ API сверяется с OpenAPI. Код нашёл 15 мест без ответа, самое дорогое: база не давала назначить гида меньше чем за 2 ч до начала — [итерация 3](docs/mvp/README.md).
+7. **Как пилот докажет результат.** Метрики видения считает сам сервис: кандидаты в забытые группы, группы без гида и без эскалации, сводки не вовремя. Подготовка к пилоту нашла ещё восемь мест, среди них — опечатку в amoCRM, которая останавливала сводки для всех, и инструкцию ручного режима, на которую ссылалась тревога, но которой не было — [пилот](docs/pilot/README.md).
 
 ## Проблема
 
@@ -50,7 +51,8 @@
 - **Идемпотентность.** Все изменяющие запросы панели — с `Idempotency-Key`: повтор после обрыва связи возвращает первый результат, а не ошибку. Вебхуки дедуплицируются по ключу события и `update_id`.
 - **Конкурентные правки.** `ETag` и `If-Match` в API, раунды поиска и исключающие ограничения в базе: одно нажатие — одно действие, и только в своём раунде.
 - **Inbox и outbox.** Вебхук amoCRM сохраняется и обрабатывается асинхронно, данные — из API ([ADR-001](docs/decisions/adr/ADR-001-webhook-as-signal.md)). Сообщения в Telegram уходят через очередь с ограничением скорости, пределом попыток и сроком годности.
-- **Тихий отказ.** Если сводка не ушла к 19:05, администраторы получают тревогу не через Telegram (NFR-16).
+- **Тихий отказ.** Если сводка не ушла к 19:05, администраторы получают тревогу не через Telegram (NFR-16), а в тревоге — ссылку на [ручной режим](docs/operations/manual-mode.md). `/health` отвечает 503, если завис планировщик, а не только база.
+- **Эксплуатация.** Развёртывание одной командой, копия базы раз в сутки, восстановление проверено — [runbook](docs/operations/runbook.md).
 
 ## Карта артефактов
 
@@ -59,24 +61,26 @@
 | Как устроена работа | [docs/00-process.md](docs/00-process.md) | 0.2 |
 | AS-IS и боли | [docs/research/as-is.md](docs/research/as-is.md), [схема](docs/bpmn/as-is-dispatch.bpmn) | 0.2 |
 | Гипотезы, гайд, итоги и протоколы интервью | [docs/research](docs/research) | 0.5 |
-| Видение, метрики, бизнес-кейс, релизы | [docs/requirements/vision.md](docs/requirements/vision.md) | 0.5 |
+| Видение, метрики, бизнес-кейс, релизы | [docs/requirements/vision.md](docs/requirements/vision.md) | 0.6 |
 | Бизнес-правила и параметры | [docs/requirements/business-rules.md](docs/requirements/business-rules.md) | 0.5 |
 | Бэклог с критериями приёмки | [docs/requirements/backlog.md](docs/requirements/backlog.md) | 0.5 |
 | Нефункциональные требования | [docs/requirements/nfr.md](docs/requirements/nfr.md) | 0.4 |
 | Глоссарий | [docs/requirements/glossary.md](docs/requirements/glossary.md) | 0.5 |
 | Журнал решений | [docs/decisions/decision-log.md](docs/decisions/decision-log.md) | 0.5 |
-| ADR | [docs/decisions/adr](docs/decisions/adr) | 0.5 |
+| ADR | [docs/decisions/adr](docs/decisions/adr) | 0.7 |
 | Процессы TO-BE (Camunda 8.8) | [docs/bpmn](docs/bpmn) | 0.4 |
-| Архитектура и макет доски | [docs/design/architecture.md](docs/design/architecture.md) | 0.4 |
+| Архитектура и макет доски | [docs/design/architecture.md](docs/design/architecture.md) | 0.5 |
 | Статусная модель группы | [docs/design/group-states.md](docs/design/group-states.md) | 0.4 |
-| Модель данных, DDL, проверки | [docs/design/data-model.md](docs/design/data-model.md) | 0.5 |
+| Модель данных, DDL, проверки | [docs/design/data-model.md](docs/design/data-model.md) | 0.7 |
 | Sequence-диаграммы | [docs/design/sequences.md](docs/design/sequences.md) | 0.5 |
 | OpenAPI и каталог ошибок | [docs/api](docs/api) | 0.4 |
 | Интеграции: amoCRM, Telegram | [docs/integrations](docs/integrations) | 0.4 |
 | Независимое ревью итерации 2 | [docs/reviews](docs/reviews/2026-10-27-iteration-2/README.md) | 27.10.2026 |
 | Ревью итерации 3 | [docs/reviews](docs/reviews/2026-11-23-iteration-3/README.md) | 23.11.2026 |
-| MVP релиза 1: код, запуск | [app](app/README.md) | 0.6 |
+| MVP релиза 1: код, запуск | [app](app/README.md) | 0.7 |
 | Итерация 3: находки и протокол приёмки | [docs/mvp](docs/mvp/README.md) | 0.6 |
+| План пилота, метрики, готовность к запуску | [docs/pilot](docs/pilot/README.md) | 0.7 |
+| Runbook и инструкция ручного режима | [docs/operations](docs/operations/runbook.md) | 0.1 |
 
 ## Как проверить локально
 
@@ -86,5 +90,6 @@ psql -d ed_check -v ON_ERROR_STOP=1 -f docs/design/ddl.sql -f docs/design/ddl-ch
 npx @redocly/cli@1 lint docs/api/openapi.yaml
 cd tools && npm ci && node bpmn-lint.mjs ../docs/bpmn/*.bpmn && cd ..
 python3 tools/check_links.py
-cd app && npm ci && TEST_PG=postgres://postgres:postgres@localhost:5432 npm test   # MVP: 75 приёмочных тестов
+cd app && npm ci && TEST_PG=postgres://postgres:postgres@localhost:5432 npm test   # MVP: 86 тестов
+docker build -f app/Dockerfile -t excursion-dispatch .                             # образ сервиса для пилота
 ```

@@ -1,0 +1,8 @@
+.git
+.github
+**/node_modules
+app/.env
+app/backups
+docs/bpmn
+docs/research
+docs/reviews

@@ -98,7 +98,7 @@ export async function alarmAll(c, now, kind, text) {
   for (const a of await activeAdmins(c)) {
     await c.query('INSERT INTO dispatch.alarm (at, admin_id, kind, text) VALUES ($1, $2, $3, $4)', [now, a.id, kind, text]);
   }
-  await notifyAdmins(c, now, { text: `Тревога: ${text}` }, `alarm:${kind}:${now.getTime()}`, now);
+  await notifyAdmins(c, now, T.alarm(text), `alarm:${kind}:${now.getTime()}`, now);
 }
 
 // ---------------------------------------------------------------- эскалации
@@ -294,15 +294,16 @@ export async function syncGroups(c, now, bookingId) {
   let active = all.filter((g) => ACTIVE.includes(g.status));
 
   if (active.length > sizes.length) {
-    // Групп стало меньше: сначала без гида, затем та, гид которой назначен последним
+    // Групп стало меньше: сначала без гида, затем та, гид которой назначен последним.
+    // Порядок — по номеру записи в истории, а не по времени: два назначения бывают в одну секунду
     const { rows: assignedAt } = await c.query(
-      `SELECT DISTINCT ON (group_id) group_id, at FROM dispatch.group_event
+      `SELECT DISTINCT ON (group_id) group_id, id FROM dispatch.group_event
         WHERE group_id = ANY($1) AND guide_id IS NOT NULL ORDER BY group_id, id DESC`, [active.map((g) => g.id)]);
-    const at = new Map(assignedAt.map((r) => [r.group_id, r.at]));
+    const seqOf = new Map(assignedAt.map((r) => [r.group_id, Number(r.id)]));
     const order = [...active].sort((x, y) => {
       if (!x.guide_id !== !y.guide_id) return x.guide_id ? 1 : -1;
       if (!x.guide_id) return y.seq - x.seq;
-      return at.get(y.id) - at.get(x.id);
+      return seqOf.get(y.id) - seqOf.get(x.id);
     });
     for (const g of order.slice(0, active.length - sizes.length)) {
       await setReason(c, 'Число участников уменьшилось');

@@ -1,0 +1,88 @@
+# Пилот релиза 1 на одной машине: диспетчер и PostgreSQL 16 (docs/design/architecture.md, docs/operations/runbook.md).
+#   cp .env.example .env                       — заполнить секреты
+#   docker compose up -d                       — сервис, база и резервные копии, панель на 127.0.0.1:8080
+#   docker compose --profile https up -d       — плюс HTTPS через Caddy: Telegram принимает вебхук только по HTTPS
+#   docker compose --profile demo up -d demo   — демо с подменами Telegram и amoCRM на 127.0.0.1:8081
+name: excursion-dispatch
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: dispatch
+      POSTGRES_USER: dispatch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dispatch -d dispatch"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build:
+      context: ..
+      dockerfile: app/Dockerfile
+      target: runtime
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://dispatch:${POSTGRES_PASSWORD}@db:5432/dispatch
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Резервная копия базы раз в сутки, копии старше 14 дней удаляются.
+  # В копии — телефоны клиентов, поэтому доступ к папке backups — как к самой базе (NFR-10)
+  backup:
+    image: postgres:16
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          pg_dump -h db -U dispatch -d dispatch -Fc -f /backups/dispatch-$$(date +%F).dump \
+            && find /backups -name 'dispatch-*.dump' -mtime +14 -delete
+          sleep 86400
+        done
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+  https:
+    profiles: [https]
+    image: caddy:2
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to app:8080
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy:/data
+    depends_on: [app]
+    restart: unless-stopped
+
+  demo:
+    profiles: [demo]
+    build:
+      context: ..
+      dockerfile: app/Dockerfile
+      target: demo
+    environment:
+      TEST_PG: postgres://dispatch:${POSTGRES_PASSWORD}@db:5432
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  caddy:

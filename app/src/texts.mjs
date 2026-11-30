@@ -1,5 +1,6 @@
 // Тексты бота. Сообщение помещается на экран телефона без прокрутки — до 10 строк (NFR-13),
 // любое действие гида — не больше двух нажатий от уведомления.
+import { MANUAL_MODE_URL } from './config.mjs';
 import { humanDate, mskTime, iso } from './time.mjs';
 
 const PAYMENT = { CASH: 'наличными на месте', TRANSFER: 'переводом' };
@@ -15,6 +16,9 @@ const when = (g) => `${humanDate(g.starts_at)}, ${mskTime(g.starts_at)}`;
 const people = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'участник' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'участника' : 'участников'}`;
 const btn = (text, data) => ({ text, callback_data: data });
 const kb = (...rows) => ({ inline_keyboard: rows });
+
+// NFR-16: в тревоге — ссылка на инструкцию ручного режима
+export const alarm = (text) => ({ text: `Тревога: ${text}\nЧто делать: ${MANUAL_MODE_URL}` });
 
 export const cardButton = (g) => btn('Открыть карточку', `card:${g.id}`);
 export const mineButton = btn('Мои группы', 'mine');

@@ -538,4 +538,30 @@ BEGIN
   RAISE NOTICE 'ok  M-02 позднее назначение — сразу подтверждение выхода';
 END $$;
 
+-- NFR-11: время в истории — время сервиса из dispatch.now, а не время транзакции. Сроки эскалаций сервис
+-- считает по своим часам, и история на другой шкале показала бы назначение позже эскалации, которую оно закрыло (M-16)
+DO $$
+DECLARE r uuid; cl uuid; b uuid; g uuid; gd uuid; t timestamptz := '2030-01-15 10:00:00+03';
+BEGIN
+  INSERT INTO dispatch.route (name, duration, meeting_point, meeting_point_map_url)
+  VALUES ('M-16 маршрут', '1 hour', 'Сбор', 'https://example.org/map') RETURNING id INTO r;
+  INSERT INTO dispatch.client (full_name, phone_e164, messenger) VALUES ('Клиент', '+79990000000', 'TELEGRAM') RETURNING id INTO cl;
+  INSERT INTO dispatch.booking (source, client_id, route_id, starts_at, adults, payment_method, expected_amount, status)
+  VALUES ('PANEL', cl, r, t + interval '1 day', 3, 'CASH', 3000, 'ACTIVE') RETURNING id INTO b;
+  PERFORM set_config('dispatch.now', t::text, true);
+  INSERT INTO dispatch.excursion_group (booking_id, seq, participants, starts_at, ends_at, status)
+  VALUES (b, 1, 3, t + interval '1 day', t + interval '1 day 1 hour', 'SEARCHING') RETURNING id INTO g;
+  INSERT INTO dispatch.guide (full_name, phone_e164, telegram_user_id, telegram_chat_id, status, phone_share_consent_at)
+  VALUES ('M-16 гид', '+79990000016', 990016, 990016, 'ACTIVE', now()) RETURNING id INTO gd;
+  PERFORM set_config('dispatch.now', (t + interval '5 minutes')::text, true);
+  UPDATE dispatch.excursion_group
+     SET status = 'CONFIRMED', guide_id = gd, busy_range = tstzrange(starts_at, ends_at + interval '30 minutes', '[)')
+   WHERE id = g;
+  ASSERT (SELECT array_agg(at ORDER BY id) FROM dispatch.group_event WHERE group_id = g) = ARRAY[t, t + interval '5 minutes'];
+  ASSERT (SELECT confirmed_at FROM dispatch.excursion_group WHERE id = g) = t + interval '5 minutes';
+  PERFORM set_config('dispatch.now', '', true);
+  ASSERT dispatch.event_time() = now();
+  RAISE NOTICE 'ok  M-16 история и сроки — на шкале времени сервиса';
+END $$;
+
 \echo 'Все проверки пройдены'

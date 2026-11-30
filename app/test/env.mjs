@@ -20,7 +20,7 @@ export const TG_SECRET = 'tg-secret-0123456789';
 export const ROUTE = 'Обзорная по Иннополису';
 export const SHORT_ROUTE = 'Короткая по центру'; // 1,5 ч: две группы в 10:00 и 12:00 не пересекаются с буфером 30 мин
 
-export async function createEnv({ start = '2026-12-01T10:00:00+03:00' } = {}) {
+export async function createEnv({ start = '2026-12-01T10:00:00+03:00', port: listenPort = 0 } = {}) {
   const name = `ed_test_${process.pid}_${dbSeq++}`;
   const admin = new pg.Client({ connectionString: `${SERVER}/postgres` });
   await admin.connect();
@@ -28,7 +28,6 @@ export async function createEnv({ start = '2026-12-01T10:00:00+03:00' } = {}) {
   await admin.query(`CREATE DATABASE ${name}`);
   const url = `${SERVER}/${name}`;
   await migrate(url);
-  const db = createDb(url);
 
   let t = Date.parse(start);
   const clock = {
@@ -36,6 +35,7 @@ export async function createEnv({ start = '2026-12-01T10:00:00+03:00' } = {}) {
     set: (s) => { t = Date.parse(s); },
     advance: (ms) => { t += ms; },
   };
+  const db = createDb(url, { clock });
 
   const { rows: [a1] } = await db.query("INSERT INTO dispatch.admin (full_name, telegram_user_id) VALUES ('Старший администратор', $1) RETURNING id", [ADMIN_TG]);
   await db.query("INSERT INTO dispatch.admin (full_name, telegram_user_id) VALUES ('Администратор смены', $1)", [ADMIN2_TG]);
@@ -62,7 +62,7 @@ export async function createEnv({ start = '2026-12-01T10:00:00+03:00' } = {}) {
   });
   const quiet = { error() {}, log() {} };
   const app = createApp({ cfg, db, clock, log: process.env.DEBUG ? console : quiet });
-  const port = await app.listen(0);
+  const port = await app.listen(listenPort);
   const base = `http://127.0.0.1:${port}`;
 
   // Запрос к API панели с проверкой по контракту. key: false — без Idempotency-Key
