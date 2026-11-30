@@ -61,7 +61,7 @@ ADMIN_TOKENS='{"<токен>":"<id администратора>"}' npm start
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_BOT_USERNAME` | Бот и секрет `setWebhook` (NFR-09) |
 | `AMOCRM_API_BASE`, `AMOCRM_TOKEN`, `AMOCRM_WEBHOOK_SECRET`, `AMOCRM_SUBDOMAIN` | API amoCRM, секрет в адресе вебхука, проверка `account[subdomain]` |
 | `AMOCRM_FIELDS`, `AMOCRM_STATUSES` | Идентификаторы полей сделки и этапов «Отменена», «Проведена» — у каждого аккаунта свои |
-| `ADMIN_TOKENS` | Токены администраторов панели. Вход по учётной записи — вопрос Q-07, предложение — [ADR-004](../docs/decisions/adr/ADR-004-panel-login.md) |
+| `ADMIN_TOKENS` | Токены администраторов панели. Вход через Telegram по [ADR-004](../docs/decisions/adr/ADR-004-panel-login.md) принят, но ещё не сделан |
 | `PROXY_PHONE` | Подменный номер для звонка клиенту, пока не выбран провайдер (Q-06) |
 | `MANUAL_MODE_URL` | Инструкция ручного режима для тревог и доски, по умолчанию — [документ в репозитории](../docs/operations/manual-mode.md) |
 | `TICK_MS` | Шаг планировщика, по умолчанию 15 с |
