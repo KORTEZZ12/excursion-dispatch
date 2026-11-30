@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Доска групп</title>
+<title>Панель диспетчера</title>
 <style>
   :root { --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec; --accent: #2f6fde;
           --warn: #b54708; --warn-bg: #fef0c7; --bad: #b42318; --bad-bg: #fee4e2; --ok: #067647; --ok-bg: #dcfae6; }
@@ -36,6 +36,15 @@
   #alarms:empty { display: none; }
   #alarms { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--bad-bg); color: var(--bad); }
   #alarms p { margin: 2px 0; }
+  #alarms a { color: inherit; font-weight: 600; }
+  section { margin-top: 24px; }
+  h2 { font-size: 16px; margin: 0 0 8px; display: flex; gap: 12px; align-items: center; }
+  .count { color: var(--muted); font-weight: 400; }
+  .esc button, td button { margin: 2px 4px 2px 0; padding: 2px 8px; font-size: 13px; }
+  .esc button { color: var(--text); }
+  h2 button { font-size: 14px; font-weight: 400; }
+  .esc .acked { color: var(--muted); }
+  .invite { margin: 8px 0 0; word-break: break-all; }
   @media (max-width: 720px) {
     thead { display: none; }
     table, tbody, tr, td { display: block; width: 100%; }
@@ -60,10 +69,34 @@
     <thead><tr><th>Время</th><th>Маршрут</th><th>Участники</th><th>Статус</th><th>Гид</th><th>Эскалации</th><th></th></tr></thead>
     <tbody id="rows"></tbody>
   </table>
+  <p class="muted" id="other-esc"></p>
+
+  <section>
+    <h2>Требует внимания <span class="count" id="att-count"></span></h2>
+    <table>
+      <thead><tr><th>Когда</th><th>Что</th><th>Сделка</th><th></th></tr></thead>
+      <tbody id="att"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Гиды <button id="invite">Пригласить гида</button></h2>
+    <p class="invite" id="invite-link" role="status"></p>
+    <table>
+      <thead><tr><th>Гид</th><th>Телефон</th><th>Статус</th><th></th></tr></thead>
+      <tbody id="guides"></tbody>
+    </table>
+  </section>
 </main>
 <script>
 const STATUS = { SEARCHING: 'Ищем гида', ASSIGNED: 'Гид назначен', CONFIRMED: 'Гид подтвердил', COMPLETED: 'Проведена', NOT_HELD: 'Не состоялась', CANCELLED: 'Отменена', HANDED_OVER: 'Передана партнёру' };
-const ESC = { NO_GUIDE: 'Гид не найден', NO_CONFIRMATION: 'Нет подтверждения', REPLACEMENT_REQUESTED: 'Просит замену', GUIDE_BLOCKED_BOT: 'Заблокировал бота' };
+const ESC = { NO_GUIDE: 'Гид не найден', NO_CONFIRMATION: 'Нет подтверждения', REPLACEMENT_REQUESTED: 'Просит замену', GUIDE_BLOCKED_BOT: 'Заблокировал бота', NOTICE_NOT_SENT: 'Отписка не отправлена' };
+const ATT = { CRM_FIELDS_MISSING: 'Поля сделки не заполнены или с ошибкой', ROUTE_NOT_FOUND: 'Маршрута нет в справочнике', START_IN_PAST: 'Дата экскурсии в прошлом',
+  NO_TARIFF: 'Нет тарифа на дату', RESYNC_CONFLICT: 'Отменена в панели, а в amoCRM активна', AUTO_COMPLETED: 'В amoCRM не поставлен этап «Проведена»' };
+const GUIDE = { PENDING_APPROVAL: 'Ждёт подтверждения', ACTIVE: 'Активен', DEACTIVATED: 'Деактивирован' };
+const key = () => ({ 'Idempotency-Key': crypto.randomUUID() });
+const when = (iso) => `${iso.slice(8, 10)}.${iso.slice(5, 7)} ${iso.slice(11, 16)}`;
+let escalations = [];
 let token = null;
 try { token = localStorage.getItem('dispatch-token'); } catch {}
 if (!token) { token = prompt('Токен администратора'); try { localStorage.setItem('dispatch-token', token); } catch {} }
@@ -76,8 +109,18 @@ async function api(method, path, body, headers = {}) {
   if (!res.ok) throw Object.assign(new Error(data?.title ?? `Ошибка ${res.status}`), { data });
   return data;
 }
+// Эскалации группы — с кнопками «Взять в работу» и «Закрыть» (BR-25, BR-26)
+function escCell(g) {
+  const mine = escalations.filter((e) => e.groupId === g.groupId);
+  return mine.map((e) => `<div>${ESC[e.reason] ?? e.reason}${e.status === 'ACKED' ? ' <span class="acked">· в работе</span>' : ''}<br>`
+    + (e.status === 'OPEN' ? `<button data-ack="${e.id}">Взять в работу</button>` : '')
+    + `<button data-resolve="${e.id}">Закрыть</button></div>`).join('');
+}
 async function load() {
   const date = $('date').value;
+  try {
+    escalations = [...await api('GET', '/v1/escalations?status=OPEN'), ...await api('GET', '/v1/escalations?status=ACKED')];
+  } catch (e) { msg(e.message); }
   try {
     const board = await api('GET', `/v1/board?date=${date}&attention=${$('attention').checked}`);
     $('rows').innerHTML = board.groups.length ? board.groups.map((g) => `
@@ -87,16 +130,88 @@ async function load() {
         <td data-label="Участников">${g.participants}</td>
         <td><span class="pill ${g.status}">${STATUS[g.status]}</span></td>
         <td data-label="Гид">${g.guide ? esc(g.guide.fullName) : '<span class="muted">не назначен</span>'}</td>
-        <td class="esc">${g.openEscalations.map((r) => ESC[r] ?? r).join('<br>')}</td>
-        <td>${['SEARCHING', 'ASSIGNED', 'CONFIRMED'].includes(g.status) ? `<button data-group="${g.groupId}" data-version="${g.version}">${g.guide ? 'Заменить' : 'Назначить'}</button>` : ''}</td>
+        <td class="esc">${escCell(g)}</td>
+        <td>${['SEARCHING', 'ASSIGNED', 'CONFIRMED'].includes(g.status) ? `<button data-group="${g.groupId}" data-version="${g.version}">${g.guide ? 'Заменить' : 'Назначить'}</button>` : ''}${g.guide && ['ASSIGNED', 'CONFIRMED'].includes(g.status) ? `<button data-unassign="${g.groupId}" data-version="${g.version}">Снять</button>` : ''}${['SEARCHING', 'ASSIGNED', 'CONFIRMED'].includes(g.status) ? `<button data-cancel="${g.bookingId}">Отменить</button>` : ''}</td>
       </tr>`).join('') : '<tr><td colspan="7" class="muted">Групп нет</td></tr>';
+    const shown = new Set(board.groups.map((g) => g.groupId));
+    const other = escalations.filter((e) => !shown.has(e.groupId));
+    $('other-esc').textContent = other.length
+      ? `Ещё эскалаций на другие даты: ${other.length} — ${other.map((e) => `${ESC[e.reason] ?? e.reason} с ${when(e.openedAt)}`).join(', ')}. Дата группы — в сообщении эскалации в Telegram`
+      : '';
     msg('');
   } catch (e) { msg(e.message); }
+  loadAttention();
+  loadGuides();
   try {
     const alarms = await api('GET', '/v1/alarms');
-    $('alarms').innerHTML = alarms.map((a) => `<p><b>${a.at.slice(11, 16)}</b> ${esc(a.text)}</p>`).join('');
+    $('alarms').innerHTML = alarms.map((a) => `<p><b>${a.at.slice(11, 16)}</b> ${esc(a.text)}</p>`).join('')
+      + (alarms.length ? '<p><a href="%MANUAL_MODE_URL%" target="_blank" rel="noopener">Инструкция ручного режима</a></p>' : '');
   } catch {}
 }
+// «Требует внимания»: заявки, которые диспетчер не принял сам (US-01, BR-04, BR-32, BR-36)
+async function loadAttention() {
+  try {
+    const items = (await api('GET', '/v1/attention')).filter((a) => !a.resolvedAt);
+    $('att-count').textContent = items.length ? `· ${items.length}` : '';
+    $('att').innerHTML = items.length ? items.map((a) => `
+      <tr>
+        <td class="time">${when(a.createdAt)}</td>
+        <td>${esc(ATT[a.reason] ?? a.reason)}<br><span class="muted">${esc(a.detail)}</span></td>
+        <td data-label="Сделка">${a.externalId ? `№ ${a.externalId}` : '—'}</td>
+        <td><button data-att="${a.id}">Закрыть</button></td>
+      </tr>`).join('') : '<tr><td colspan="4" class="muted">Всё разобрано</td></tr>';
+  } catch (e) { msg(e.message); }
+}
+
+// Гиды: приглашение, подтверждение подключения, деактивация (US-21)
+async function loadGuides() {
+  try {
+    const guides = await api('GET', '/v1/guides');
+    $('guides').innerHTML = guides.map((g) => `
+      <tr>
+        <td>${esc(g.fullName)}</td>
+        <td data-label="Телефон">${esc(g.phone)}</td>
+        <td data-label="Статус">${GUIDE[g.status] ?? g.status}${g.botBlocked ? ' <span class="esc">· заблокировал бота</span>' : ''}</td>
+        <td>${g.status === 'PENDING_APPROVAL' ? `<button class="primary" data-approve="${g.id}">Подтвердить</button>` : ''}${g.status === 'ACTIVE' ? `<button data-deactivate="${g.id}">Деактивировать</button>` : ''}</td>
+      </tr>`).join('') || '<tr><td colspan="4" class="muted">Гидов нет. Пригласите первого</td></tr>';
+  } catch (e) { msg(e.message); }
+}
+
+async function act(fn, done) {
+  try { await fn(); await load(); if (done) msg(done); } catch (e) { msg(e.data?.detail ?? e.message); }
+}
+const comment = (q) => { const c = prompt(q); return c && c.trim().length >= 3 ? c.trim() : (c != null && msg('Комментарий — не короче 3 символов'), null); };
+
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  const d = b.dataset;
+  if (d.ack) act(() => api('POST', `/v1/escalations/${d.ack}/ack`, null, key()), 'Эскалация в работе');
+  if (d.resolve) { const c = comment('Чем закончилось? Комментарий попадёт в историю'); if (c) act(() => api('POST', `/v1/escalations/${d.resolve}/resolve`, { comment: c }, key()), 'Эскалация закрыта'); }
+  if (d.att) { const c = comment('Что сделано с заявкой?'); if (c) act(() => api('POST', `/v1/attention/${d.att}/resolve`, { comment: c }, key()), 'Закрыто'); }
+  if (d.approve) act(() => api('POST', `/v1/guides/${d.approve}/approve`, null, key()), 'Гид подключён');
+  if (d.deactivate && confirm('Деактивировать гида? Его будущие группы вернутся в поиск')) act(() => api('POST', `/v1/guides/${d.deactivate}/deactivate`, null, key()), 'Гид деактивирован');
+  // BR-04: отмена в панели — аварийная, когда amoCRM недоступна. Потом её нужно повторить в amoCRM
+  if (d.cancel) {
+    const reasons = ['CLIENT', 'WEATHER', 'GUIDE_ILLNESS', 'OTHER'];
+    const pick = prompt('Аварийная отмена всей заявки — только если amoCRM недоступна. Обычно заявку отменяют в amoCRM.\nПричина:\n1. Клиент отказался\n2. Погода\n3. Болезнь гида\n4. Другое');
+    const reason = reasons[Number(pick) - 1];
+    if (reason) {
+      const c = prompt('Комментарий') ?? '';
+      act(() => api('POST', `/v1/bookings/${d.cancel}/cancel`, { reason, comment: c.trim() || null, emergency: true }, key()), 'Заявка отменена. Повторите отмену в amoCRM, когда она заработает');
+    }
+  }
+  if (d.unassign) {
+    const reason = prompt('Почему снимаете гида? Причина попадёт в историю группы');
+    if (reason != null) act(() => api('DELETE', `/v1/groups/${d.unassign}/assignment?reason=${encodeURIComponent(reason.slice(0, 200) || 'Снят администратором')}`, null, { ...key(), 'If-Match': `"v${d.version}"` }), 'Гид снят, группа снова в поиске');
+  }
+});
+
+$('invite').onclick = () => act(async () => {
+  const r = await api('POST', '/v1/guide-invitations', null, key());
+  $('invite-link').innerHTML = `Отправьте гиду ссылку, она действует до ${when(r.expiresAt)}: <a href="${esc(r.link)}">${esc(r.link)}</a>`;
+});
+
 $('rows').addEventListener('click', async (ev) => {
   const b = ev.target.closest('button[data-group]');
   if (!b) return;

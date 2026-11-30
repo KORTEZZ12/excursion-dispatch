@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../src/app.mjs';
-import { createEnv } from './env.mjs';
+import { ADMIN_TG, createEnv } from './env.mjs';
 
 describe('Очередь отправки, NFR-08', () => {
   let env;
@@ -64,6 +64,35 @@ describe('Планировщик и вебхуки', () => {
     await env.addGuide('Дина Юсупова');
     const { groups: [g] } = await env.crmBooking({ adults: 3, startsAt: '2026-12-03T11:00:00+03:00' });
     assert.equal((await env.escalations("reason = 'NO_GUIDE' AND group_id = $1", [g.id])).length, 1, 'до начала меньше часа — сразу');
+  });
+
+  it('M-23: заявка, на которой падает обработка, повторяется по расписанию и не останавливает остальные заявки, сводки и очередь', async () => {
+    // Ошибка диспетчера, которую не предусмотрели: база отвергает клиента с этим именем
+    await env.db.query("ALTER TABLE dispatch.client ADD CONSTRAINT poison CHECK (full_name IS DISTINCT FROM 'Ядовитый Клиент')");
+    let poison;
+    try {
+      env.clock.set('2026-12-04T18:58:00+03:00');
+      const anna = await env.addGuide('Анна Ядова');
+      const { groups: [g] } = await env.crmBooking({ adults: 3, startsAt: '2026-12-05T11:00:00+03:00' });
+      await env.assign(g.id, anna.id);
+      poison = await env.crmBooking({ adults: 2, startsAt: '2026-12-05T15:00:00+03:00', client: 'Ядовитый Клиент' });
+      assert.equal(poison.booking, undefined);
+      const next = await env.crmBooking({ adults: 5, startsAt: '2026-12-05T16:00:00+03:00' });
+      assert.equal(next.groups.length, 1, 'следующая заявка обработана');
+      await env.at('2026-12-04T19:00:00+03:00');
+      assert.match(env.tg.last(anna.tg).text, /^Ваши группы на завтра/, 'сводка ушла');
+      for (const minutes of [1, 5, 15]) { env.clock.advance(minutes * 60e3); await env.at(); }
+      assert.ok(env.tg.to(ADMIN_TG).some((m) => m.text === `Заявка ${poison.id} из amoCRM не обработана: ошибка диспетчера. Сообщите сопровождающему, остальные заявки обрабатываются`));
+      const { rows: [ev] } = await env.db.query('SELECT attempts, result FROM dispatch.inbound_event WHERE dedup_key LIKE $1', [`amocrm:lead:${poison.id}:%`]);
+      assert.ok(ev.attempts >= 3, 'повторы по расписанию 1, 5, 15 мин');
+      assert.match(ev.result, /^ERROR: .*poison/);
+    } finally {
+      await env.db.query('ALTER TABLE dispatch.client DROP CONSTRAINT poison');
+    }
+    env.clock.advance(15 * 60e3);
+    await env.at();
+    const { rows: [b] } = await env.db.query('SELECT count(*)::int AS n FROM dispatch.booking WHERE external_id = $1', [poison.id]);
+    assert.equal(b.n, 1, 'после исправления событие применяется');
   });
 
   it('Обновление Telegram дважды — обрабатывается один раз; без секретного заголовка — 401 (NFR-09)', async () => {
@@ -132,19 +161,47 @@ describe('Перезапуск, NFR-03', () => {
   });
 });
 
+describe('Проверка живости, NFR-16', () => {
+  it('NFR-16: /health отвечает 503, если планировщик не делает шаг дольше 2 минут: процесс жив, а сводка не уйдёт', async () => {
+    const env = await createEnv();
+    try {
+      const health = async () => { const r = await fetch(`${env.base}/health`); return [r.status, await r.json()]; };
+      assert.deepEqual(await health(), [200, { ok: true, lastTickAt: null }], 'планировщик не запущен — проверять нечего');
+      env.app.start();
+      assert.equal(env.app.health(Date.now() + 60e3).ok, true, 'минута без шага — ещё норма');
+      const stalled = env.app.health(Date.now() + 3 * 60e3);
+      assert.equal(stalled.ok, false);
+      assert.match(stalled.problem, /^Планировщик не делал шаг 18\d с$/);
+      await env.app.tick();
+      const [status, body] = await health();
+      assert.equal(status, 200);
+      assert.ok(Date.now() - Date.parse(body.lastTickAt) < 5000, 'после шага — время последнего шага');
+      const panel = await (await fetch(`${env.base}/panel`)).text();
+      assert.ok(panel.includes('/docs/operations/manual-mode.md"') && !panel.includes('%MANUAL_MODE_URL%'), 'на доске рядом с тревогами — ссылка на ручной режим');
+    } finally {
+      await env.close();
+    }
+  });
+});
+
 describe('Обновление схемы', () => {
   it('База, созданная до учёта миграций, получает только новые файлы схемы', async () => {
     const env = await createEnv();
     try {
+      // База версии 0.6: без учёта миграций, без исправлений ревью, история — по времени базы
       await env.db.query('DROP TABLE public.schema_migration');
       await env.db.query('ALTER TABLE dispatch.confirmation_request DROP COLUMN assignment_id');
       await env.db.query('ALTER TABLE dispatch.attention DROP COLUMN resolved_by, DROP COLUMN comment');
+      await env.db.query('DROP SCHEMA report CASCADE');
+      for (const t of ['parameter_event', 'group_event', 'escalation_event']) await env.db.query(`ALTER TABLE dispatch.${t} ALTER COLUMN at SET DEFAULT now()`);
       const { migrate } = await import('../src/migrate.mjs');
       const url = env.db.pool.options.connectionString;
-      assert.equal(await migrate(url), 1, 'применён только 002');
+      assert.equal(await migrate(url), 2, 'применены только 002 и 003');
       assert.equal(await migrate(url), 0, 'повторный запуск ничего не делает');
       const { rows } = await env.db.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'confirmation_request' AND column_name = 'assignment_id'");
       assert.equal(rows.length, 1);
+      const { rows: [d] } = await env.db.query("SELECT column_default FROM information_schema.columns WHERE table_name = 'group_event' AND column_name = 'at'");
+      assert.equal(d.column_default, 'dispatch.event_time()', 'история пишется по времени сервиса (M-16)');
     } finally {
       await env.close();
     }

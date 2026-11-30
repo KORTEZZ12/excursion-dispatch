@@ -73,7 +73,9 @@ describe('US-08. Сводка на завтра', () => {
     assert.equal((await env.db.query("SELECT * FROM dispatch.alarm WHERE kind = 'DIGEST_NOT_SENT'")).rows.length, 2, 'тревога одна на день');
     const alarms = await env.api('GET', '/v1/alarms');
     assert.deepEqual(alarms.body.map((a) => a.kind), ['DIGEST_NOT_SENT'], 'SAR-2: тревогу видно в панели');
-    assert.ok(env.tg.to(ADMIN_TG).some((m) => m.text.startsWith('Тревога: Сводки на завтра не отправлены')), 'и в Telegram администраторов');
+    const tgAlarm = env.tg.to(ADMIN_TG).find((m) => m.text.startsWith('Тревога: Сводки на завтра не отправлены'));
+    assert.ok(tgAlarm, 'и в Telegram администраторов');
+    assert.match(tgAlarm.text, /\nЧто делать: https:\/\/\S+\/docs\/operations\/manual-mode\.md$/, 'NFR-16: в тревоге — ссылка на инструкцию ручного режима');
   });
 });
 

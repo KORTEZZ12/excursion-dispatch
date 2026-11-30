@@ -138,6 +138,18 @@ describe('US-01. Группы из заявки CRM', () => {
     assert.equal(rows[0].n, 1, 'после восстановления событие обработано');
   });
 
+  it('M-23: ошибка в поле сделки — телефон в «Взрослых», «пять» в «Детей» — «Требует внимания» с тем, что не так; остальные заявки идут', async () => {
+    const bad = await env.crmBooking({ adults: '89991112233', children: 'пять', startsAt: '2026-12-15T11:00:00+03:00' });
+    assert.equal(bad.booking, undefined, 'групп нет');
+    const item = (await env.api('GET', '/v1/attention')).body.find((a) => a.externalId === bad.id);
+    assert.equal(item.reason, 'CRM_FIELDS_MISSING');
+    assert.equal(item.detail, 'Неверные значения: Взрослых «89991112233», Детей «пять»');
+    const { rows: [ev] } = await env.db.query("SELECT processed_at, result FROM dispatch.inbound_event WHERE dedup_key LIKE $1", [`amocrm:lead:${bad.id}:%`]);
+    assert.ok(ev.processed_at, 'событие обработано, а не повторяется при каждом шаге');
+    const good = await env.crmBooking({ adults: 4, startsAt: '2026-12-15T12:00:00+03:00' });
+    assert.equal(good.groups.length, 1, 'следующая заявка обрабатывается');
+  });
+
   it('SAR-3: пункт «Требует внимания» закрывается сам, когда сделка применилась, и вручную с комментарием', async () => {
     const { id } = await env.crmBooking({ adults: 3, route: 'Неизвестный маршрут', startsAt: '2026-12-15T11:00:00+03:00' });
     assert.ok((await env.api('GET', '/v1/attention')).body.some((a) => a.externalId === id));

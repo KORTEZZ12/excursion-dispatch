@@ -1,4 +1,4 @@
--- Диспетчер экскурсий: модель данных, версия 0.5
+-- Диспетчер экскурсий: модель данных, версия 0.7
 -- PostgreSQL 16. Одна база сервиса, схема dispatch. Описание — data-model.md, проверки — ddl-checks.sql.
 -- Функции здесь — исполняемая спецификация правил, в сервисе их можно реализовать кодом с теми же гарантиями.
 -- Коды F-xx в комментариях — замечания ревью итерации 2 (docs/reviews/2026-10-27-iteration-2).
@@ -9,6 +9,13 @@ CREATE SCHEMA dispatch;
 -- =====================================================================
 -- Администраторы, параметры, справочники
 -- =====================================================================
+
+-- Время записи в журналах — время сервиса, который её вызвал: SET LOCAL dispatch.now в транзакции.
+-- Сроки эскалаций, запросов и очереди сервис считает по своим часам, и история должна быть на той же шкале,
+-- иначе назначение в истории окажется позже эскалации, которую оно закрыло (M-16). Без dispatch.now — время транзакции
+CREATE FUNCTION dispatch.event_time() RETURNS timestamptz LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(NULLIF(current_setting('dispatch.now', true), '')::timestamptz, now())
+$$;
 
 CREATE TABLE dispatch.admin (
     id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -28,7 +35,7 @@ CREATE TABLE dispatch.parameter (            -- NFR-14: параметры P-xx 
 CREATE TABLE dispatch.parameter_event (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     code       text NOT NULL REFERENCES dispatch.parameter (code),
-    at         timestamptz NOT NULL DEFAULT now(),
+    at         timestamptz NOT NULL DEFAULT dispatch.event_time(),
     actor      text NOT NULL DEFAULT COALESCE(current_setting('dispatch.actor', true), 'SYSTEM'),
     old_value  text,
     new_value  text NOT NULL
@@ -229,7 +236,7 @@ INSERT INTO dispatch.group_transition VALUES
 CREATE TABLE dispatch.group_event (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     group_id       uuid NOT NULL REFERENCES dispatch.excursion_group (id),
-    at             timestamptz NOT NULL DEFAULT now(),
+    at             timestamptz NOT NULL DEFAULT dispatch.event_time(),
     actor          text NOT NULL DEFAULT COALESCE(current_setting('dispatch.actor', true), 'SYSTEM'),
     from_status    text,
     to_status      text NOT NULL,
@@ -246,7 +253,7 @@ BEGIN
             NEW.assignment_id := gen_random_uuid();
         END IF;
         IF NEW.status = 'CONFIRMED' AND NEW.confirmed_at IS NULL THEN
-            NEW.confirmed_at := now();
+            NEW.confirmed_at := dispatch.event_time();
         END IF;
         RETURN NEW;
     END IF;
@@ -261,7 +268,7 @@ BEGIN
         END IF;
     END IF;
     IF NEW.status = 'CONFIRMED' AND NEW.confirmed_at IS NULL THEN
-        NEW.confirmed_at := now();
+        NEW.confirmed_at := dispatch.event_time();
     ELSIF NEW.status IN ('ASSIGNED', 'SEARCHING', 'CANCELLED', 'HANDED_OVER') THEN
         NEW.confirmed_at := NULL;
     END IF;
@@ -475,7 +482,7 @@ CREATE UNIQUE INDEX escalation_one_open_per_reason
 CREATE TABLE dispatch.escalation_event (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     escalation_id  uuid NOT NULL REFERENCES dispatch.escalation (id),
-    at             timestamptz NOT NULL DEFAULT now(),
+    at             timestamptz NOT NULL DEFAULT dispatch.event_time(),
     actor          text NOT NULL DEFAULT COALESCE(current_setting('dispatch.actor', true), 'SYSTEM'),
     from_status    text,
     to_status      text NOT NULL

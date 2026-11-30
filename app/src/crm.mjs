@@ -57,18 +57,29 @@ const MESSENGER = { telegram: 'TELEGRAM', телеграм: 'TELEGRAM', whatsapp
 export function mapLead(lead, contact, cfg) {
   const f = cfg.fields;
   const missing = [];
+  // Ошибку в поле CRM — телефон в «Взрослых», «пять», −3 — база отвергла бы, и событие падало бы при каждом повторе.
+  // Такая сделка уходит в «Требует внимания» с тем, что именно не так (M-23)
+  const invalid = [];
+  const count = (id, title) => {
+    const raw = field(lead, id);
+    if (raw == null || raw === '') return 0;
+    const n = Number(String(raw).trim());
+    if (Number.isInteger(n) && n >= 0 && n <= 999) return n;
+    invalid.push(`${title} «${raw}»`);
+    return 0;
+  };
   const startsUnix = Number(field(lead, f.startsAt));
   if (!startsUnix) missing.push('Дата и время экскурсии');
   const routeName = field(lead, f.route);
   if (!routeName) missing.push('Маршрут');
   let adults, children, discounted;
   if ([f.adults, f.children, f.discounted].some((id) => hasField(lead, id))) {
-    adults = Number(field(lead, f.adults) ?? 0);
-    children = Number(field(lead, f.children) ?? 0);
-    discounted = Number(field(lead, f.discounted) ?? 0);
+    adults = count(f.adults, 'Взрослых');
+    children = count(f.children, 'Детей');
+    discounted = count(f.discounted, 'Льготных');
   } else {
     // Переходное правило: полей категорий в CRM ещё нет, «Число участников» — взрослые (F-07)
-    adults = Number(field(lead, f.participants) ?? 0);
+    adults = count(f.participants, 'Число участников');
     children = 0;
     discounted = 0;
   }
@@ -78,14 +89,16 @@ export function mapLead(lead, contact, cfg) {
   const phoneRaw = contact?.custom_fields_values?.find((x) => x.field_code === 'PHONE')?.values?.[0]?.value;
   const phone = toE164(phoneRaw);
   if (!phone) missing.push('Телефон клиента');
+  const price = Number(lead.price ?? 0);
+  if (!Number.isFinite(price) || price < 0 || price >= 1e8) invalid.push(`Бюджет «${lead.price}»`);
   const status = lead.status_id === cfg.statuses.cancelled ? 'CANCELLED' : lead.status_id === cfg.statuses.completed ? 'COMPLETED' : 'ACTIVE';
   return {
-    missing,
+    missing, invalid,
     externalId: Number(lead.id),
     updatedAt: new Date(Number(lead.updated_at) * 1000),
     startsAt: startsUnix ? new Date(startsUnix * 1000) : null,
     routeName, adults, children, discounted, payment, messenger,
-    price: Number(lead.price ?? 0),
+    price: invalid.some((x) => x.startsWith('Бюджет')) ? 0 : price,
     clientName: contact?.name ?? null,
     phone, status,
   };
@@ -117,8 +130,9 @@ export async function applyLead(db, now, lead, contact, cfg) {
     const { rows: [b] } = await c.query(
       "SELECT * FROM dispatch.booking WHERE source = 'AMOCRM' AND external_id = $1 FOR UPDATE", [m.externalId]);
     if (b && m.updatedAt < b.external_updated_at) return 'STALE';   // старое состояние не перетирает новое (NFR-04)
-    if (m.missing.length) {
-      await attention(c, now, { bookingId: b?.id, externalId: m.externalId, reason: 'CRM_FIELDS_MISSING', detail: `Нет полей: ${m.missing.join(', ')}` });
+    if (m.missing.length || m.invalid.length) {
+      const detail = [m.missing.length && `Нет полей: ${m.missing.join(', ')}`, m.invalid.length && `Неверные значения: ${m.invalid.join(', ')}`].filter(Boolean).join('; ');
+      await attention(c, now, { bookingId: b?.id, externalId: m.externalId, reason: 'CRM_FIELDS_MISSING', detail });
       return 'ATTENTION';
     }
     const { rows: [route] } = await c.query('SELECT * FROM dispatch.route WHERE name = $1 AND active', [m.routeName]);
@@ -245,12 +259,17 @@ export async function processInbound(db, client, cfg, clock) {
         result = lead ? await applyLead(db, now, lead, contact, cfg) : await applyDeleted(db, now, Number(id));
       }
     } catch (e) {
-      if (!(e instanceof CrmUnavailable)) throw e;
+      // amoCRM не ответила — повтор. Любая другая ошибка — тоже повтор по тому же расписанию: одна заявка, на которой
+      // падает обработка, не должна останавливать остальные события, сводки и очередь отправки (M-23)
+      const unavailable = e instanceof CrmUnavailable;
       const attempts = ev.attempts + 1;
       await db.query('UPDATE dispatch.inbound_event SET attempts = $2, next_attempt_at = $3, result = $4 WHERE dedup_key = $1',
-        [ev.dedup_key, attempts, addMs(now, RETRY[Math.min(attempts, RETRY.length) - 1]), `RETRY: ${e.message}`]);
+        [ev.dedup_key, attempts, addMs(now, RETRY[Math.min(attempts, RETRY.length) - 1]), `${unavailable ? 'RETRY' : 'ERROR'}: ${e.message}`.slice(0, 500)]);
       if (attempts === RETRY.length) {
-        await db.tx((c) => D.notifyAdmins(c, now, { text: `amoCRM не отвечает: заявка ${id} ждёт обработки. Если её нужно отменить срочно — аварийная отмена в панели` }, `crm-down:${ev.dedup_key}`));
+        const text = unavailable
+          ? `amoCRM не отвечает: заявка ${id} ждёт обработки. Если её нужно отменить срочно — аварийная отмена в панели`
+          : `Заявка ${id} из amoCRM не обработана: ошибка диспетчера. Сообщите сопровождающему, остальные заявки обрабатываются`;
+        await db.tx((c) => D.notifyAdmins(c, now, { text }, `${unavailable ? 'crm-down' : 'crm-error'}:${ev.dedup_key}`));
       }
       continue;
     }
@@ -273,10 +292,17 @@ export async function reconcile(db, client, cfg, clock) {
   }
   const applied = [];
   for (const lead of leads) {
-    const contactId = lead._embedded?.contacts?.[0]?.id;
-    const contact = contactId ? await client.contact(contactId) : null;
-    const r = await applyLead(db, now, lead, contact, cfg);
-    applied.push({ id: lead.id, result: r });
+    try {
+      const contactId = lead._embedded?.contacts?.[0]?.id;
+      const contact = contactId ? await client.contact(contactId) : null;
+      applied.push({ id: lead.id, result: await applyLead(db, now, lead, contact, cfg) });
+    } catch (e) {
+      // Сделка, на которой падает обработка, уходит в очередь событий: там повтор по расписанию и сообщение
+      // администраторам, а сверка идёт дальше (M-23)
+      await db.query('INSERT INTO dispatch.inbound_event (dedup_key, received_at, payload) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+        [`amocrm:lead:${lead.id}:update:${lead.updated_at}`, now, 'сверка']);
+      applied.push({ id: lead.id, result: `ERROR: ${e.message}` });
+    }
   }
   await db.query('UPDATE dispatch.crm_sync SET last_success_at = $1 WHERE id = 1', [now]);
   return { ok: true, applied };

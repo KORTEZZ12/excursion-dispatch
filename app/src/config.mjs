@@ -5,6 +5,10 @@ function json(name, fallback) {
   return v ? JSON.parse(v) : fallback;
 }
 
+// Инструкция ручного режима: ссылка уходит в каждой тревоге NFR-16 и стоит на доске рядом с тревогами
+export const MANUAL_MODE_URL = process.env.MANUAL_MODE_URL
+  ?? 'https://github.com/KORTEZZ12/excursion-dispatch/blob/main/docs/operations/manual-mode.md';
+
 export function loadConfig(overrides = {}) {
   return {
     port: Number(process.env.PORT ?? 8080),
@@ -33,6 +37,7 @@ export function loadConfig(overrides = {}) {
       // Этапы воронки: «Отменена» и «Проведена». В amoCRM 142 — «Успешно реализовано», 143 — «Закрыто и не реализовано»
       statuses: json('AMOCRM_STATUSES', { cancelled: 143, completed: 142 }),
     },
+    manualModeUrl: MANUAL_MODE_URL,
     // Подменный номер для звонка гида клиенту (D-18). Провайдер не выбран (Q-06)
     telephony: { proxyPhone: process.env.PROXY_PHONE ?? '+78005550100' },
     ...overrides,
