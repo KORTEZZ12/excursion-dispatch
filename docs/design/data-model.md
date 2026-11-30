@@ -1,12 +1,12 @@
 # Модель данных
 
-Версия 0.6. DDL — [`ddl.sql`](ddl.sql), PostgreSQL 16, схема `dispatch`. Правила, которые можно гарантировать в базе, гарантируются в базе. Это проверяет [`ddl-checks.sql`](ddl-checks.sql), а в репозитории — CI на каждый PR.
+Версия 0.7. DDL — [`ddl.sql`](ddl.sql), PostgreSQL 16, схема `dispatch`. Правила, которые можно гарантировать в базе, гарантируются в базе. Это проверяет [`ddl-checks.sql`](ddl-checks.sql), а в репозитории — CI на каждый PR.
 
 ## Как проверить
 
 ```bash
 createdb ed_check
-psql -v ON_ERROR_STOP=1 -d ed_check -f ddl.sql -f ddl-checks.sql   # 33 проверки, «Все проверки пройдены»
+psql -v ON_ERROR_STOP=1 -d ed_check -f ddl.sql -f ddl-checks.sql   # 34 проверки, «Все проверки пройдены»
 ```
 
 ## Схема
@@ -83,7 +83,7 @@ erDiagram
 | BR-06, D-17 Выбор по окну | Функция `select_guide`: жребий среди кандидатов текущего раунда; кандидат с пересечением отсеивается ограничением, жребий идёт дальше; буфер берётся из P-02 | ddl-checks |
 | Повторный поиск | `search_round` растёт при каждом возврате в SEARCHING; ключи откликов и предложений включают раунд | ddl-checks |
 | Повторное нажатие, отзыв и новый отклик | Первичный ключ (`group_id`, `search_round`, `guide_id`); повторный отклик снимает отметку отзыва | ddl-checks |
-| Статусная модель, NFR-11 | Таблица `group_transition`, триггеры `guard_group` и `log_group`; автор и причина — из `SET LOCAL dispatch.actor` и `dispatch.reason` | ddl-checks |
+| Статусная модель, NFR-11 | Таблица `group_transition`, триггеры `guard_group` и `log_group`; автор и причина — из `SET LOCAL dispatch.actor` и `dispatch.reason`, время — из `dispatch.now` (функция `event_time`): история и сроки сервиса на одной шкале (M-16) | ddl-checks |
 | Подтверждение принадлежит назначению | Триггер `guard_group`: смена гида даёт новый `assignment_id` и снимает подтверждение прежнего | ddl-checks |
 | BR-35 Передача партнёру, главная метрика | Статус HANDED_OVER только из SEARCHING, с причиной PARTNER и именем партнёра | ddl-checks |
 | BR-27 Одна открытая эскалация на причину | Частичный уникальный индекс по назначению (или группе, или заявке) и причине для незакрытых | ddl-checks |

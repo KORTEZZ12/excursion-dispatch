@@ -89,3 +89,29 @@ jobs:
         env:
           TEST_PG: postgres://postgres:postgres@localhost:5432
         run: npm test
+
+  docker:
+    name: Пилот — образ и Docker Compose
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Настройки из примера
+        run: |
+          cp .env.example .env
+          sed -i -e 's/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=ci-only/' -e 's/^AMOCRM_API_BASE=.*/AMOCRM_API_BASE=/' .env
+      - name: Сборка образов сервиса и демо
+        run: docker compose --profile demo build
+      - name: Сервис поднимается, схема применяется, /health, панель и отчёт пилота отвечают
+        run: |
+          docker compose up -d
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/health && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8080/health
+          curl -fsS http://127.0.0.1:8080/panel | grep -q 'manual-mode.md'
+          test "$(docker compose exec -T db psql -U dispatch -d dispatch -tAc 'SELECT count(*) FROM public.schema_migration')" = "$(ls sql/*.sql | wc -l)"
+          docker compose exec -T app npm run -s report -- 2026-12-01 2026-12-14 | grep -q '^| PM-1 '
+      - name: Журнал сервиса
+        if: failure()
+        run: docker compose logs

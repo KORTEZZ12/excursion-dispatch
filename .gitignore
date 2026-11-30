@@ -1,1 +1,4 @@
 tools/node_modules/
+
+# Метки Windows «скачано из интернета»
+*:Zone.Identifier
